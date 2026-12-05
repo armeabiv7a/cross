@@ -4,20 +4,23 @@ SHELL := /usr/bin/bash
 
 export TARGET ?= x86_64-elf
 export JOBS ?= $(shell echo $$(($$(nproc) + 1)))
+export VERIFY_SIG ?= 1
+
 export BINUTILS_VER ?= latest
 export GCC_VER ?= latest
-export VERIFY_SIG ?= 1
+export BINUTILS_ARGS ?= --with-sysroot --disable-nls --disable-werror --enable-default-execstack=no
+export GCC_ARGS ?= --disable-nls --enable-languages=c,c++ --without-headers --enable-initfini-array --disable-hosted-libstdcxx
 
 export ROOT := $(CURDIR)
 export WORKSPACE := $(ROOT)/workspace
 export SCRIPTS_DIR := $(ROOT)/scripts
-export BUILD_DIR := $(WORKSPACE)/build
+export BUILD_DIR := $(WORKSPACE)/src
 
 GNU_KEYS := $(ROOT)/packaging/gnu-keys.asc
 
 .PHONY: all fetch build clean distclean
 
-all: fetch build # clean
+all: fetch build clean
 
 fetch:
 	@if [[ "$(VERIFY_SIG)" == "1" && -f "$(GNU_KEYS)" ]]; then

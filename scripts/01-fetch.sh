@@ -7,12 +7,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd)"
 ROOT="${ROOT:-$(cd -- "$SCRIPT_DIR/.." && pwd)}"
 WORKSPACE="${WORKSPACE:-$ROOT/workspace}"
+VERS_FILE="$WORKSPACE/.versions"
 CACHE_DIR="$WORKSPACE/cache"
-BINUTILS_CACHE="$CACHE_DIR/binutils"
-GCC_CACHE="$CACHE_DIR/gcc"
 TMP_DIR="$(mktemp -d)"
 
-SRC_URL="${SRC_URL:-https://ftp.gnu.org/gnu/}"
+SRC_URL="${SRC_URL:-https://ftp.gnu.org/gnu}"
 BINUTILS_VER="${BINUTILS_VER:-latest}"
 GCC_VER="${GCC_VER:-latest}"
 VERIFY_SIG="${VERIFY_SIG:-1}"
@@ -27,18 +26,9 @@ log() {
 }
 
 err() {
+  rm -f "$VERS_FILE"
   printf "[fetch][ERR] %s\n" "$*" >&2
   exit 1
-}
-
-checkReqs() {
-  local missing=()
-  for cmd in curl tar gpg grep sed sort; do
-    command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
-  done
-  if [ ${#missing[@]} -gt 0 ]; then
-    err "Dependencies not found: ${missing[*]}"
-  fi
 }
 
 verifyGPG() {
@@ -65,24 +55,35 @@ verifyGPG() {
   return 0
 }
 
-download() {
-  local url="$1"
-  local dest="$2"
-  local part="$TMP_DIR/$(basename "$dest").part"
+checkReqs() {
+  local missing=()
+  for cmd in curl tar gpg grep sed sort; do
+    command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
+  done
+  if [ ${#missing[@]} -gt 0 ]; then
+    err "Dependencies not found: ${missing[*]}"
+  fi
+}
 
-  log "Downloading $(basename "$dest") ..."
-  if ! curl -fSL --connect-timeout 15 --max-time 300 --retry 3 --retry-delay 2 -o "$part" "$url"; then
-    rm -rf "$part"
-    err "Error downloading $(basename "$dest")"
+checkVer() {
+  local ver="$1"
+  local pkg="$2"
+  [[ -n "$ver" ]] || err "Unable to validate $pkg version: '$ver'"
+  [[ "$ver" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || err "Incorrect $pkg version format: '$ver'"
+}
+
+checkCache() {
+  local dest="$1"
+  local sig="$dest.sig"
+
+  [[ -d "$CACHE_DIR" ]] || return 1
+  [[ -s "$dest" ]] || return 1
+
+  if [[ "$VERIFY_SIG" == "1" ]]; then
+    [[ -s "$sig" ]] || return 1
   fi
 
-  [[ -s "$part" ]] || {
-    rm -f "$part"
-    err "File $(basename "$dest") doesn't exist"
-  }
-
-  mv -f "$part" "$dest"
-  return 0
+  verifyGPG "$dest" "$sig"
 }
 
 getHtml() {
@@ -95,13 +96,6 @@ getHtml() {
   [[ -n "$html" ]] || err "Null response from $url"
 
   printf "%s\n" "$html"
-}
-
-checkVer() {
-  local ver="$1"
-  local pkg="$2"
-  [[ -n "$ver" ]] || err "Unable to validate $pkg version: '$ver'"
-  [[ "$ver" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || err "Incorrect $pkg version format: '$ver'"
 }
 
 fetchBinutilsVer() {
@@ -144,60 +138,74 @@ fetchGccVer() {
   GCC_VER="$ver"
 }
 
-checkCache() {
-  local dest="$1"
-  local sig="$dest.sig"
+download() {
+  local url="$1"
+  local dest="$2"
+  local part="$TMP_DIR/$(basename "$dest").part"
 
-  [[ -d "$CACHE_DIR" ]] || return 1
-  [[ -s "$dest" ]] || return 1
-
-  if [[ "$VERIFY_SIG" == "1" ]]; then
-    [[ -s "$sig" ]] || return 1
+  log "Downloading $(basename "$dest")..."
+  if ! curl -fSL --connect-timeout 15 --max-time 300 --retry 3 --retry-delay 2 -o "$part" "$url"; then
+    rm -rf "$part"
+    err "Error downloading $(basename "$dest")"
   fi
 
-  verifyGPG "$dest" "$sig"
+  [[ -s "$part" ]] || {
+    rm -f "$part"
+    err "File $(basename "$dest") doesn't exist"
+  }
+
+  mv -f "$part" "$dest"
+  return 0
+}
+
+saveData() {
+  mkdir -p "$(dirname "$VERS_FILE")"
+  cat >"$VERS_FILE" <<EOF
+# $(date)
+BINUTILS_VER="$BINUTILS_VER"
+GCC_VER="$GCC_VER"
+BINUTILS_TAR="$CACHE_DIR/binutils/binutils-$BINUTILS_VER.tar.xz"
+GCC_TAR="$CACHE_DIR/gcc/gcc-$GCC_VER.tar.xz"
+EOF
 }
 
 main() {
   checkReqs
-
-  mkdir -p "$BINUTILS_CACHE"
-  mkdir -p "$GCC_CACHE"
   
   fetchBinutilsVer
   fetchGccVer
 
-  if [[ -n "$BINUTILS_VER" && -n "$GCC_VER" ]]; then
-    local binutilsDest="$BINUTILS_CACHE/binutils-$BINUTILS_VER.tar.xz"
-    local gccDest="$GCC_CACHE/gcc-$GCC_VER.tar.xz"
-
-    if ! checkCache "$binutilsDest"; then
-      local binutilsUrl="$SRC_URL/binutils/binutils-$BINUTILS_VER.tar.xz"
-      download "$binutilsUrl" "$binutilsDest"
-      download "$binutilsUrl.sig" "$binutilsDest.sig"
-      if verifyGPG "$binutilsDest" "$binutilsDest.sig"; then
-        log "$(basename "$binutilsDest") successfully downloaded"
-      else
-        err "Error while downloading $(basename "$binutilsDest")"
-      fi
-    else
-      log "$(basename "$binutilsDest") has already been cached"
-    fi
-
-    if ! checkCache "$gccDest"; then
-      local gccUrl="$SRC_URL/gcc/gcc-$GCC_VER/gcc-$GCC_VER.tar.xz"
-      download "$gccUrl" "$gccDest"
-      download "$gccUrl.sig" "$gccDest.sig"
-      if verifyGPG "$gccDest" "$gccDest.sig"; then
-        log "$(basename "$gccDest") successfully downloaded";
-      else
-        err "Error while downloading $(basename "$gccDest")"
-      fi
-    else
-      log "$(basename "$gccDest") has already been cached"
-    fi
+  if [[ -z "$BINUTILS_VER" || -z "$GCC_VER" ]]; then
+    err "Incorrect archive versions: binutils-$BINUTILS_VER, gcc-$GCC_VER"
   fi
+    
+  for pkg in binutils gcc; do
+    mkdir -p "$CACHE_DIR/$pkg"
+
+    local dest url
+    if [[ "$pkg" = "binutils" ]]; then
+      dest="$CACHE_DIR/$pkg/binutils-$BINUTILS_VER.tar.xz"
+      url="$SRC_URL/$pkg/binutils-$BINUTILS_VER.tar.xz"
+    elif [[ "$pkg" = "gcc" ]]; then
+      dest="$CACHE_DIR/$pkg/gcc-$GCC_VER.tar.xz"
+      url="$SRC_URL/$pkg/gcc-$GCC_VER/gcc-$GCC_VER.tar.xz"
+    fi
+
+    if ! checkCache "$dest"; then
+      download "$url" "$dest"
+      download "$url.sig" "$dest.sig"
+
+      if verifyGPG "$dest" "$dest.sig"; then
+        log "$(basename "$dest") successfully downloaded"
+      else
+        err "Error while downloading $(basename "$dest")"
+      fi
+    else
+      log "$(basename "$dest") has already been cached"
+    fi
+  done
   
+  saveData
   log "File download complete, ready to proceed to the next stage"
 }
 
